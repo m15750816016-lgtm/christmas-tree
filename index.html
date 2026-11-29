@@ -1307,10 +1307,10 @@ async function startCamera(opts) {
   video.srcObject = handStream;
   await video.play();
 
-  // 模型预热还没跑完就等一下，避免重复下载那 11MB
+  // 模型预热还没跑完就等一下，避免重复下载那 11MB；但最多等 20 秒，别让用户干等
   if (warmPromise && !warmDone) {
     document.getElementById('camState').textContent = '准备模型…';
-    try { await warmPromise; } catch (e) {}
+    try { await Promise.race([warmPromise, new Promise(r => setTimeout(r, 20000))]); } catch (e) {}
     warmDone = true;
   }
   document.getElementById('camState').textContent = '加载模型…';
@@ -1895,7 +1895,7 @@ async function boot() {
         autoDone = true;
         startCamera({ silent: true }).then(ok => {
           if (ok) toast('手势已自动启用');
-          else {
+          else if (!warmDone) {
             document.getElementById('camState').textContent = '未启用';
             document.getElementById('btnCam').textContent = '开启摄像头';
           }
@@ -1920,6 +1920,7 @@ async function boot() {
       navigator.permissions.query({ name: 'camera' }).then(st => {
         if (st.state === 'denied') return;
         const cs = document.getElementById('camState');
+        if (!handStream && cs) cs.textContent = '检查摄像头…';
         const total = warmFiles.reduce((s, f) => s + f[1], 0);
         let got = 0;
         const tick = () => {
@@ -1927,10 +1928,11 @@ async function boot() {
           cs.textContent = '模型预热 ' + Math.min(99, Math.round(got / total * 100)) + '%';
         };
         warmPromise = (async () => {
-          for (const [name, est] of warmFiles) {
+          // 7 个文件并行抓：总耗时 ≈ 最慢那个文件，而不是七个相加
+          await Promise.all(warmFiles.map(async ([name, est]) => {
             try {
               const res = await fetch('./mediapipe/hands/' + name, { cache: 'force-cache' });
-              if (!res.ok) { got += est; tick(); continue; }
+              if (!res.ok) { got += est; tick(); return; }
               const reader = res.body && res.body.getReader ? res.body.getReader() : null;
               if (reader) {
                 while (true) {
@@ -1944,7 +1946,7 @@ async function boot() {
                 got += est; tick();
               }
             } catch (e) { got += est; tick(); }
-          }
+          }));
         })();
         warmPromise.then(() => {
           warmDone = true;
