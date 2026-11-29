@@ -1270,6 +1270,7 @@ const video = document.getElementById('cam');
 
 let handStream = null, hands = null, handLoopOn = false, lastSend = 0;
 let camUserOff = false;   // 用户手动关掉了摄像头：自动启用不再自作主张
+let warmPromise = null, warmDone = false;   // 模型预取状态
 const GESTURE_NAMES = { fist: '握拳 · 汇聚', open: '摊手 · 散开', pinch: '捏指 · 照片' };
 
 function loadScript(src) {
@@ -1305,6 +1306,13 @@ async function startCamera(opts) {
   }
   video.srcObject = handStream;
   await video.play();
+
+  // 模型预热还没跑完就等一下，避免重复下载那 11MB
+  if (warmPromise && !warmDone) {
+    document.getElementById('camState').textContent = '准备模型…';
+    try { await warmPromise; } catch (e) {}
+    warmDone = true;
+  }
   document.getElementById('camState').textContent = '加载模型…';
 
   if (!window.Hands) {
@@ -1897,20 +1905,54 @@ async function boot() {
     setTimeout(autoCam, 900);
     window.addEventListener('focus', () => setTimeout(autoCam, 300));
 
-    // 空闲时把模型文件预热进浏览器缓存：第二次起开启摄像头几乎瞬间可用
+    // 模型预热：带进度地预取进浏览器缓存，点「开启摄像头」时不用干等 11MB
+    const warmFiles = [
+      ['hands.js', 46000],
+      ['hands.binarypb', 700],
+      ['hands_solution_packed_assets_loader.js', 9000],
+      ['hands_solution_simd_wasm_bin.js', 280000],
+      ['hands_solution_packed_assets.data', 4300000],
+      ['hand_landmark_full.tflite', 5500000],
+      ['hands_solution_simd_wasm_bin.wasm', 6100000],
+    ];
     const warmup = () => {
       if (!(navigator.permissions && navigator.permissions.query)) return;
       navigator.permissions.query({ name: 'camera' }).then(st => {
         if (st.state === 'denied') return;
-        ['./mediapipe/hands/hands.js',
-         './mediapipe/hands/hands.binarypb',
-         './mediapipe/hands/hands_solution_packed_assets.data',
-         './mediapipe/hands/hand_landmark_full.tflite',
-         './mediapipe/hands/hands_solution_simd_wasm_bin.wasm'
-        ].forEach(u => { fetch(u, { cache: 'force-cache' }).catch(() => {}); });
-      }).catch(() => {});
+        const cs = document.getElementById('camState');
+        const total = warmFiles.reduce((s, f) => s + f[1], 0);
+        let got = 0;
+        const tick = () => {
+          if (handStream || !cs) return;
+          cs.textContent = '模型预热 ' + Math.min(99, Math.round(got / total * 100)) + '%';
+        };
+        warmPromise = (async () => {
+          for (const [name, est] of warmFiles) {
+            try {
+              const res = await fetch('./mediapipe/hands/' + name, { cache: 'force-cache' });
+              if (!res.ok) { got += est; tick(); continue; }
+              const reader = res.body && res.body.getReader ? res.body.getReader() : null;
+              if (reader) {
+                while (true) {
+                  const chunk = await reader.read();
+                  if (chunk.done) break;
+                  got += chunk.value.length;
+                  tick();
+                }
+              } else {
+                await res.arrayBuffer();
+                got += est; tick();
+              }
+            } catch (e) { got += est; tick(); }
+          }
+        })();
+        warmPromise.then(() => {
+          warmDone = true;
+          if (!handStream && cs) cs.textContent = '手势就绪 · 点一次授权';
+        });
+      }).catch(() => { warmDone = true; });
     };
-    setTimeout(warmup, 3500);
+    setTimeout(warmup, 1200);
   }
 }
 
