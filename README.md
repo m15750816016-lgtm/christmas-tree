@@ -1,5 +1,7 @@
 # 元素圣诞树 · Periodic Christmas Tree
 
+**线上地址（可直接分享）：https://m15750816016-lgtm.github.io/christmas-tree/**
+
 基于 `nobody-r/christmas-tree`（v17.6）的粒子圣诞树改造版：整棵树由**118 种化学元素**的粒子构成，
 加入 **MediaPipe 手势识别**、**自定义照片 / 音乐 / 粒子**，并把所有素材**缓存在浏览器本地**。
 
